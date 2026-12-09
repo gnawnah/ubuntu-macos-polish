@@ -1,0 +1,6 @@
+{
+  "uuid": "mac-windows@ubuntu-macos-polish",
+  "name": "macOS Windows and Spaces",
+  "description": "Rounds all four corners of every window by the same amount, and puts desktops side by side, like macOS.",
+  "shell-version": ["3.36"]
+}

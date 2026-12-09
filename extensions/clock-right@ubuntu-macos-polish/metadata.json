@@ -1,0 +1,8 @@
+{
+  "uuid": "clock-right@ubuntu-macos-polish",
+  "name": "Clock on the Right",
+  "description": "macOS menu bar layout: sound, battery % and battery, Wi-Fi, Spotlight, Control Center, then the date and time on the far right.",
+  "shell-version": [
+    "3.36"
+  ]
+}

@@ -1,0 +1,13 @@
+[Unit]
+Description=Let the Print key take screenshots while an app's menu is open
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# reading the keyboard needs the input group, which a running session may not have yet
+ExecStart=/usr/bin/sg input -c %h/.local/bin/mac-printkey
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

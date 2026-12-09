@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""macify-icons: give every app whose icon the Mac icon themes don't cover a macOS-style icon.
+
+The base themes are MacTahoe (if installed) and WhiteSur. For each visible app
+(.desktop file) whose icon is in neither, the app's own icon is placed on a macOS
+"squircle" tile (white gradient, soft shadow, Apple's 824/1024 icon grid) and saved
+into a small icon theme, WhiteSur-Mac, which inherits everything else from the bases.
+Tiles for apps a base theme has since started covering are removed.
+
+Apps whose .desktop file points at an image path (instead of an icon name) get a
+user-level copy of their .desktop file in ~/.local/share/applications pointing at the
+new icon. Those copies are marked with X-Macify-Source so they can be refreshed or
+removed later (run with --undo).
+"""
+import configparser
+import glob
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+from PIL import Image, ImageDraw, ImageFilter
+
+HOME = os.path.expanduser('~')
+ICONS = f'{HOME}/.local/share/icons'
+BASES = [b for b in ('MacTahoe', 'WhiteSur') if os.path.isdir(f'{ICONS}/{b}')]
+THEME = f'{HOME}/.local/share/icons/WhiteSur-Mac'
+OUT_DIR = f'{THEME}/apps/512'
+USER_APPS = f'{HOME}/.local/share/applications'
+APP_DIRS = [
+    '/usr/share/applications',
+    '/usr/local/share/applications',
+    USER_APPS,
+    '/var/lib/snapd/desktop/applications',
+    '/var/lib/flatpak/exports/share/applications',
+    f'{HOME}/.local/share/flatpak/exports/share/applications',
+]
+ICON_SEARCH = [
+    f'{HOME}/.local/share/icons/hicolor', '/usr/share/icons/hicolor',
+    '/usr/share/pixmaps', '/var/lib/snapd/desktop/icons',
+    '/var/lib/flatpak/exports/share/icons/hicolor',
+    f'{HOME}/.local/share/flatpak/exports/share/icons/hicolor',
+]
+MARK = 'X-Macify-Source'
+SIZE = 512
+TILE = 444                            # the tile size in MacTahoe's icons (444 of 512, measured in the dock)
+CONTENT = 0.66                        # logo fills ~2/3 of the tile
+
+
+def base_names():
+    names = set()
+    for b in BASES:
+        for f in glob.glob(f'{ICONS}/{b}/apps/*/*'):
+            names.add(os.path.splitext(os.path.basename(f))[0])
+    return names
+
+
+def read_entry(path):
+    cp = configparser.RawConfigParser(strict=False, interpolation=None)
+    cp.optionxform = str
+    try:
+        cp.read(path, encoding='utf-8')
+        return cp['Desktop Entry'] if 'Desktop Entry' in cp else None
+    except Exception:
+        return None
+
+
+def find_icon_file(name):
+    """Largest raster (or any svg) for an icon name."""
+    best, best_size = None, -1
+    for root in ICON_SEARCH:
+        for ext in ('png', 'svg', 'xpm', 'jpg'):
+          for f in glob.glob(f'{root}/**/{glob.escape(name)}.{ext}', recursive=True):
+            size = 10_000 if ext == 'svg' else _px(f)
+            if size > best_size:
+                best, best_size = f, size
+    return best
+
+
+def _px(f):
+    try:
+        with Image.open(f) as im:
+            return max(im.size)
+    except Exception:
+        return 0
+
+
+def load_image(path):
+    if path.lower().endswith('.svg'):
+        with tempfile.TemporaryDirectory() as td:
+            out = os.path.join(td, 'i.png')
+            subprocess.run(['convert', '-background', 'none', '-density', '384', path,
+                            '-resize', '512x512', out], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return Image.open(out).convert('RGBA')
+    return Image.open(path).convert('RGBA')
+
+
+def squircle_mask(size, scale=4):
+    """Superellipse (n=5) mask, close to Apple's continuous-corner shape."""
+    big = size * scale
+    m = Image.new('L', (big, big), 0)
+    px = m.load()
+    r = big / 2
+    n = 5.0
+    for y in range(big):
+        dy = abs((y + 0.5 - r) / r) ** n
+        if dy >= 1:
+            continue
+        half = r * (1 - dy) ** (1 / n)
+        x0, x1 = int(round(r - half)), int(round(r + half))
+        for x in range(max(0, x0), min(big, x1)):
+            px[x, y] = 255
+    return m.resize((size, size), Image.LANCZOS)
+
+
+def render(src_img):
+    canvas = Image.new('RGBA', (SIZE, SIZE), (0, 0, 0, 0))
+    off = (SIZE - TILE) // 2
+    mask = squircle_mask(TILE)
+
+    # soft drop shadow
+    shadow = Image.new('L', (SIZE, SIZE), 0)
+    shadow.paste(mask, (off, off + round(TILE * 0.01)))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(TILE * 0.012)).point(lambda v: v * 0.35)
+    canvas.paste((0, 0, 0, 255), (0, 0), shadow)
+
+    # white -> light grey tile
+    tile = Image.new('RGBA', (TILE, TILE))
+    draw = ImageDraw.Draw(tile)
+    for y in range(TILE):
+        t = y / TILE
+        c = round(255 - 22 * t)
+        draw.line([(0, y), (TILE, y)], fill=(c, c, c + 1 if c < 255 else 255, 255))
+    canvas.paste(tile, (off, off), mask)
+
+    # hairline edge
+    edge = mask.filter(ImageFilter.FIND_EDGES).point(lambda v: min(255, v) * 0.12)
+    canvas.paste((0, 0, 0, 255), (off, off), edge)
+
+    # logo, trimmed and centred
+    bbox = src_img.getchannel('A').getbbox()
+    if bbox:
+        src_img = src_img.crop(bbox)
+    box = round(TILE * CONTENT)
+    w, h = src_img.size
+    k = box / max(w, h)
+    logo = src_img.resize((max(1, round(w * k)), max(1, round(h * k))), Image.LANCZOS)
+    canvas.alpha_composite(logo, (off + (TILE - logo.width) // 2, off + (TILE - logo.height) // 2))
+    return canvas
+
+
+def safe_name(s):
+    return re.sub(r'[^A-Za-z0-9._-]+', '-', s)
+
+
+def write_theme_index():
+    os.makedirs(OUT_DIR, exist_ok=True)
+    with open(f'{THEME}/index.theme', 'w') as f:
+        f.write('[Icon Theme]\nName=WhiteSur-Mac\n'
+                'Comment=Mac icon themes plus macOS-style tiles for apps they do not cover\n'
+                f'Inherits={",".join(BASES + ["hicolor"])}\nDirectories=apps/512,status/symbolic\n\n'
+                '[apps/512]\nSize=512\nMinSize=16\nMaxSize=1024\nType=Scalable\nContext=Applications\n\n'
+                '[status/symbolic]\nSize=16\nMinSize=8\nMaxSize=512\nType=Scalable\nContext=Status\n')
+
+
+def visible_apps():
+    seen = {}
+    for d in APP_DIRS:  # later dirs don't override user dir; user dir handled specially
+        for f in glob.glob(f'{d}/**/*.desktop', recursive=True):
+            rel = os.path.relpath(f, d).replace('/', '-')
+            seen.setdefault(rel, []).append(f)
+    return seen
+
+
+def main():
+    write_theme_index()
+    have = base_names()
+    made = []
+    for f in glob.glob(f'{OUT_DIR}/*.png'):   # a base theme now covers it: drop our tile
+        if os.path.splitext(os.path.basename(f))[0] in have:
+            os.remove(f)
+    for rel, paths in visible_apps().items():
+        user_copy = f'{USER_APPS}/{rel}'
+        source = next((p for p in paths if p != user_copy), None) or paths[0]
+        entry = read_entry(user_copy if os.path.exists(user_copy) else source)
+        if entry is None or entry.get('NoDisplay', '') == 'true' or entry.get('Hidden', '') == 'true':
+            continue
+        icon = entry.get('Icon', '').strip()
+        if not icon:
+            continue
+        if icon.startswith('macify-'):
+            # already ours: refresh if the original changed since
+            orig = entry.get(MARK, '')
+            if (orig and os.path.exists(orig) and os.path.getmtime(orig) <= os.path.getmtime(user_copy)
+                    and os.path.exists(f'{OUT_DIR}/{icon}.png')):
+                continue
+            entry = read_entry(orig) if orig and os.path.exists(orig) else None
+            if entry is None:
+                continue
+            icon = entry.get('Icon', '').strip()
+            source = orig
+        is_path = icon.startswith('/')
+        name = os.path.splitext(os.path.basename(icon))[0] if is_path else icon
+        if not is_path and name in have:
+            continue  # a Mac icon theme already has it
+        src_file = icon if is_path else find_icon_file(icon)
+        if not src_file or not os.path.exists(src_file):
+            continue
+        # icon names must not contain spaces or the theme's icon cache can't be built
+        out_name = f'macify-{safe_name(os.path.splitext(rel)[0])}' if is_path else icon
+        try:
+            img = render(load_image(src_file))
+        except Exception as e:
+            print(f'skip {rel}: {e}', file=sys.stderr)
+            continue
+        img.save(f'{OUT_DIR}/{out_name}.png')
+        made.append(rel)
+        if is_path:
+            # point a user-level copy of the .desktop file at the new icon
+            with open(source, encoding='utf-8', errors='ignore') as f:
+                lines = f.read().splitlines()
+            out, in_main = [], False
+            for line in lines:
+                if line.startswith('['):
+                    if in_main:
+                        out.append(f'{MARK}={source}')
+                    in_main = line.strip() == '[Desktop Entry]'
+                if in_main and line.startswith('Icon='):
+                    line = f'Icon={out_name}'
+                if in_main and line.startswith(MARK + '='):
+                    continue
+                out.append(line)
+            if in_main:
+                out.append(f'{MARK}={source}')
+            # keep the window class the dock learned for this app (see mac-dock's windowmatch.js)
+            if not any(l.startswith('StartupWMClass=') for l in out) and os.path.exists(user_copy):
+                with open(user_copy, encoding='utf-8', errors='ignore') as f:
+                    learned = [l for l in f.read().splitlines() if l.startswith('StartupWMClass=')]
+                if learned:
+                    i = out.index('[Desktop Entry]') + 1 if '[Desktop Entry]' in out else 0
+                    out.insert(i, learned[0])
+            if source != user_copy:
+                os.makedirs(os.path.dirname(user_copy), exist_ok=True)
+                with open(user_copy, 'w', encoding='utf-8') as f:
+                    f.write('\n'.join(out) + '\n')
+            else:
+                # the app installed its launcher in the user folder itself: keep a backup first
+                if not os.path.exists(user_copy + '.macify-bak'):
+                    os.rename(user_copy, user_copy + '.macify-bak')
+                    out = [l if not l.startswith(MARK + '=') else f'{MARK}={user_copy}.macify-bak' for l in out]
+                with open(user_copy, 'w', encoding='utf-8') as f:
+                    f.write('\n'.join(out) + '\n')
+    subprocess.run(['gtk-update-icon-cache', '-f', '-t', THEME],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for rel in made:
+        print('macified', rel)
+
+
+def undo():
+    for f in glob.glob(f'{USER_APPS}/**/*.desktop', recursive=True):
+        entry = read_entry(f)
+        if entry is not None and entry.get(MARK):
+            bak = f + '.macify-bak'
+            if os.path.exists(bak):
+                os.replace(bak, f)
+            else:
+                os.remove(f)
+    print('removed macify launchers; icon theme left at', THEME)
+
+
+if __name__ == '__main__':
+    undo() if '--undo' in sys.argv else main()

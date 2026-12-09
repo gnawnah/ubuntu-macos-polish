@@ -1,0 +1,6 @@
+{
+  "uuid": "mac-dock@ubuntu-macos-polish",
+  "name": "macOS Dock",
+  "description": "macOS proportions, frosted glass, rounded corners and running dots for Ubuntu Dock.",
+  "shell-version": ["3.36"]
+}

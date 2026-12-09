@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Launchpad
+Comment=Show all applications
+Exec=@BIN@/launchpad-toggle
+Icon=view-app-grid
+StartupNotify=false

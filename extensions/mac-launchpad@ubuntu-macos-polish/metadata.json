@@ -1,0 +1,6 @@
+{
+  "uuid": "mac-launchpad@ubuntu-macos-polish",
+  "name": "Launchpad Behaviour",
+  "description": "Esc on the app grid closes it in one press, like macOS Launchpad.",
+  "shell-version": ["3.36"]
+}

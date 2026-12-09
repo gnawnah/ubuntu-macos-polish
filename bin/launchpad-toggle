@@ -1,0 +1,5 @@
+#!/bin/sh
+# Open the app grid, or close it if it is already open (like clicking Launchpad on a Mac).
+exec gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
+  --method org.gnome.Shell.Eval \
+  'const v = Main.overview.viewSelector; if (Main.overview.visible && v._showAppsButton.checked) Main.overview.hide(); else v.showApps();' >/dev/null
